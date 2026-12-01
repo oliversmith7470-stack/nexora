@@ -82,8 +82,22 @@ function rateLimited(request) {
 async function ensureTables(env) {
   await env.DB.batch([
     env.DB.prepare("CREATE TABLE IF NOT EXISTS phone_settings (key TEXT PRIMARY KEY, value TEXT)"),
-    env.DB.prepare("CREATE TABLE IF NOT EXISTS phone_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, query_text TEXT NOT NULL, platform TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS phone_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, query_text TEXT NOT NULL, platform TEXT NOT NULL, request_type TEXT NOT NULL DEFAULT 'research', status TEXT NOT NULL DEFAULT 'pending', result_summary TEXT, error_category TEXT, claimed_at TEXT, finished_at TEXT, created_at TEXT NOT NULL)"),
   ]);
+  // Lazy, idempotent column migration (1 Dec 2026): production's
+  // table predates the poller/assistant columns, and CREATE IF
+  // NOT EXISTS cannot add them. Status values stay stable:
+  // pending -> running -> done | failed.
+  const cols = (await env.DB.prepare("SELECT name FROM pragma_table_info('phone_requests')").all()).results.map((r) => r.name);
+  const add = [];
+  if (!cols.includes("request_type")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN request_type TEXT NOT NULL DEFAULT 'research'"));
+  if (!cols.includes("result_summary")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN result_summary TEXT"));
+  if (!cols.includes("error_category")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN error_category TEXT"));
+  if (!cols.includes("claimed_at")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN claimed_at TEXT"));
+  if (!cols.includes("finished_at")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN finished_at TEXT"));
+  if (!cols.includes("sources_json")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN sources_json TEXT"));
+  if (!cols.includes("phase")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN phase TEXT"));
+  if (add.length) await env.DB.batch(add);
 }
 
 async function getSetting(env, key) {
@@ -162,7 +176,7 @@ async function handleStatus(env) {
     "SELECT id, query, research_type, platform, status, sources_attempted, sources_succeeded, retrieved_count, error_category, created_at FROM research_queries ORDER BY id DESC LIMIT 10"
   ).all()).results;
   const requests = (await env.DB.prepare(
-    "SELECT id, query_text, platform, status, created_at FROM phone_requests ORDER BY id DESC LIMIT 20"
+    "SELECT id, query_text, platform, request_type, status, phase, result_summary, sources_json, error_category, created_at, claimed_at, finished_at FROM phone_requests ORDER BY id DESC LIMIT 20"
   ).all()).results;
   return json({
     counts: { platforms, sources, runs, queries, evidence, ai_runs: aiRuns },
@@ -173,7 +187,7 @@ async function handleStatus(env) {
       google_c3: "awaiting_reply",
       evidence_guard: "active",
       engine: "vm_hosted",
-      request_pickup: "not_wired",
+      request_pickup: "vm_poller",
     },
   });
 }
@@ -184,17 +198,51 @@ async function handleCreateRequest(env, request) {
   try { body = await request.json(); } catch { return json({ error: "bad_json" }, 400); }
   const queryText = String(body.query_text || "").trim();
   const platform = String(body.platform || "youtube").toLowerCase();
+  const requestType = String(body.request_type || "research").toLowerCase();
   if (queryText.length < 3 || queryText.length > 200) {
     return json({ error: "bad_query", message: "Research topic must be 3–200 characters." }, 400);
   }
   if (!["youtube", "facebook", "tiktok"].includes(platform)) {
     return json({ error: "bad_platform", message: "Platform must be youtube, facebook or tiktok." }, 400);
   }
+  if (!["research", "assistant"].includes(requestType)) {
+    return json({ error: "bad_request_type", message: "Request type must be research or assistant." }, 400);
+  }
   const createdAt = new Date().toISOString();
   const res = await env.DB.prepare(
-    "INSERT INTO phone_requests (query_text, platform, status, created_at) VALUES (?, ?, 'pending', ?)"
-  ).bind(queryText, platform, createdAt).run();
-  return json({ ok: true, request: { id: res.meta.last_row_id, query_text: queryText, platform, status: "pending", created_at: createdAt } }, 201);
+    "INSERT INTO phone_requests (query_text, platform, request_type, status, created_at) VALUES (?, ?, ?, 'pending', ?)"
+  ).bind(queryText, platform, requestType, createdAt).run();
+  return json({ ok: true, request: { id: res.meta.last_row_id, query_text: queryText, platform, request_type: requestType, status: "pending", created_at: createdAt } }, 201);
+}
+
+// AI Assistant (1 Dec 2026): a question becomes a phone_requests
+// row with request_type='assistant'. The VM poller dispatches it
+// to the assistant runner, which collects fresh sources, reasons
+// over them in-session, and writes the answer to result_summary
+// with the source list in sources_json. Evidence rows are never
+// persisted for assistant answers (provenance guard intact).
+async function handleAssistant(env, request) {
+  await ensureTables(env);
+  let body;
+  try { body = await request.json(); } catch { return json({ error: "bad_json" }, 400); }
+  const question = String(body.question || "").trim();
+  if (question.length < 3 || question.length > 500) {
+    return json({ error: "bad_question", message: "Question must be 3–500 characters." }, 400);
+  }
+  const createdAt = new Date().toISOString();
+  const res = await env.DB.prepare(
+    "INSERT INTO phone_requests (query_text, platform, request_type, status, created_at) VALUES (?, 'youtube', 'assistant', 'pending', ?)"
+  ).bind(question, createdAt).run();
+  return json({ ok: true, request: { id: res.meta.last_row_id, query_text: question, platform: "youtube", request_type: "assistant", status: "pending", created_at: createdAt } }, 201);
+}
+
+async function handleGetRequest(env, id) {
+  await ensureTables(env);
+  const row = await env.DB.prepare(
+    "SELECT id, query_text, platform, request_type, status, phase, result_summary, sources_json, error_category, created_at, claimed_at, finished_at FROM phone_requests WHERE id = ?"
+  ).bind(id).first();
+  if (!row) return json({ error: "not_found" }, 404);
+  return json({ request: row });
 }
 
 async function handleApi(env, request, url) {
@@ -209,6 +257,16 @@ async function handleApi(env, request, url) {
   if (path === "/api/requests" && request.method === "POST") {
     if (!(await verifySession(env, request))) return json({ error: "unauthenticated" }, 401);
     return handleCreateRequest(env, request);
+  }
+  if (path === "/api/assistant" && request.method === "POST") {
+    if (!(await verifySession(env, request))) return json({ error: "unauthenticated" }, 401);
+    return handleAssistant(env, request);
+  }
+  if (path.startsWith("/api/requests/") && request.method === "GET") {
+    if (!(await verifySession(env, request))) return json({ error: "unauthenticated" }, 401);
+    const id = Number(path.slice("/api/requests/".length));
+    if (!Number.isInteger(id) || id <= 0) return json({ error: "not_found" }, 404);
+    return handleGetRequest(env, id);
   }
   return json({ error: "not_found" }, 404);
 }

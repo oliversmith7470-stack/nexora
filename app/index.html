@@ -71,6 +71,17 @@
     </div>
 
     <div class="card">
+      <h2>AI Assistant</h2>
+      <p class="note">Ask a question. NEXORA collects fresh YouTube sources, then answers from them — every answer lists its sources.</p>
+      <label>Your question
+        <textarea id="ask-q" rows="3" maxlength="500" placeholder="e.g. Which dragon fantasy videos are getting attention right now?"></textarea>
+      </label>
+      <button id="ask-btn" class="btn btn-primary">Ask NEXORA</button>
+      <p id="ask-error" class="error hidden"></p>
+      <div id="assistant-thread"><p class="note">No questions yet. Your answers will appear here.</p></div>
+    </div>
+
+    <div class="card">
       <h2>New research request</h2>
       <label>Topic or keyword
         <input id="req-topic" type="text" placeholder="e.g. dragon fantasy animation" maxlength="200">
@@ -83,7 +94,7 @@
         </select>
       </label>
       <button id="req-btn" class="btn btn-primary">Queue research request</button>
-      <p class="note">Requests queue here. The research engine picks them up when pickup is switched on — that wiring is one small step, awaiting your word. Evidence saving stays guarded until Google's clearance arrives.</p>
+      <p class="note">Requests queue here and the research engine picks them up automatically every few minutes. Evidence saving stays guarded until Google's clearance arrives.</p>
       <p id="req-error" class="error hidden"></p>
       <h3>My requests</h3>
       <div id="requests-list"><p class="note">No requests yet.</p></div>
