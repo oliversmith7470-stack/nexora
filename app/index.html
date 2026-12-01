@@ -85,12 +85,18 @@
 
         <div class="composer-dock">
           <div class="suggestions" id="suggestion-chips" aria-label="Suggested questions">
+            <button type="button" class="suggestion-chip" data-question="Hi NEXORA, how are you?">Hi NEXORA, how are you?</button>
+            <button type="button" class="suggestion-chip" data-question="What do you remember about me?">What do you remember about me?</button>
             <button type="button" class="suggestion-chip" data-question="Which dragon video has the most views?">Which dragon video has the most views?</button>
-            <button type="button" class="suggestion-chip" data-question="What is trending in history videos?">What is trending in history videos?</button>
-            <button type="button" class="suggestion-chip" data-question="What makes a dragon thumbnail get clicks?">What makes a dragon thumbnail get clicks?</button>
+            <button type="button" class="suggestion-chip" data-question="Give me a dragon video title idea">Give me a dragon video title idea</button>
           </div>
           <p id="ask-error" class="error composer-error hidden"></p>
+          <div id="attach-preview" class="attach-preview hidden"></div>
           <div class="composer-shell">
+            <button id="attach-btn" class="attach-btn" type="button" aria-label="Attach a picture or video" title="Attach a picture or video">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+            </button>
+            <input id="attach-input" type="file" accept="image/*,video/*" class="hidden" aria-hidden="true" tabindex="-1">
             <label class="visually-hidden" for="ask-q">Your question</label>
             <textarea id="ask-q" rows="1" maxlength="500" placeholder="Ask NEXORA anything…" aria-label="Your question"></textarea>
             <span class="char-count" id="ask-count">0 / 500</span>
@@ -98,7 +104,7 @@
               <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
           </div>
-          <p class="composer-hint">NEXORA collects fresh sources, then answers from them with citations.</p>
+          <p class="composer-hint">Chat freely — NEXORA thinks first and researches when evidence matters. Attach a picture (10 MB) or video (50 MB) and ask about it.</p>
         </div>
       </section>
 

@@ -102,7 +102,24 @@ async function ensureTables(env) {
   // backoff gate the poller's claim query respects.
   if (!cols.includes("attempts")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"));
   if (!cols.includes("next_attempt_at")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN next_attempt_at TEXT"));
+  // Conversational upgrade (1 Dec 2026): attachment_json
+  // carries {upload_id, kind, name, size, analysis} for
+  // assistant turns with a picture/video attached.
+  if (!cols.includes("attachment_json")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN attachment_json TEXT"));
   if (add.length) await env.DB.batch(add);
+  // Uploads + personal memory tables (1 Dec 2026). Upload
+  // bytes live in R2 under the nexora-uploads/ prefix;
+  // nexora_memory is NEXORA's durable memory of Shina.
+  await env.DB.batch([
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS phone_uploads (id TEXT PRIMARY KEY, kind TEXT NOT NULL, content_type TEXT NOT NULL, size INTEGER NOT NULL, name TEXT, r2_key TEXT NOT NULL, created_at TEXT NOT NULL)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS nexora_memory (id INTEGER PRIMARY KEY AUTOINCREMENT, fact TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'fact', source TEXT NOT NULL DEFAULT 'conversation', created_at TEXT NOT NULL DEFAULT (datetime('now')))"),
+    // Feedback learning (1 Dec 2026): Shina's thumbs on
+    // answers. Down+note becomes a correction the
+    // assistant respects; up answers become exemplars.
+    // This table is also the dataset for a future
+    // fine-tune (phase 2).
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS assistant_feedback (id INTEGER PRIMARY KEY AUTOINCREMENT, request_id INTEGER NOT NULL, rating INTEGER NOT NULL, note TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))"),
+  ]);
 }
 
 async function getSetting(env, key) {
@@ -181,7 +198,7 @@ async function handleStatus(env) {
     "SELECT id, query, research_type, platform, status, sources_attempted, sources_succeeded, retrieved_count, error_category, created_at FROM research_queries ORDER BY id DESC LIMIT 10"
   ).all()).results;
   const requests = (await env.DB.prepare(
-    "SELECT id, query_text, platform, request_type, status, phase, result_summary, sources_json, error_category, created_at, claimed_at, finished_at, attempts, next_attempt_at FROM phone_requests ORDER BY id DESC LIMIT 20"
+    "SELECT r.id, r.query_text, r.platform, r.request_type, r.status, r.phase, r.result_summary, r.sources_json, r.attachment_json, r.error_category, r.created_at, r.claimed_at, r.finished_at, r.attempts, r.next_attempt_at, (SELECT f.rating FROM assistant_feedback f WHERE f.request_id = r.id ORDER BY f.id DESC LIMIT 1) AS feedback_rating FROM phone_requests r ORDER BY r.id DESC LIMIT 20"
   ).all()).results;
   // Pickup health (1 Dec 2026): the VM poller upserts a
   // heartbeat into phone_settings on every successful run.
@@ -252,21 +269,236 @@ async function handleAssistant(env, request) {
   await ensureTables(env);
   let body;
   try { body = await request.json(); } catch { return json({ error: "bad_json" }, 400); }
-  const question = String(body.question || "").trim();
+  const uploadId = String(body.upload_id || "").trim();
+  let question = String(body.question || "").trim();
+  let attachmentJson = null;
+  if (uploadId) {
+    const upload = await env.DB.prepare(
+      "SELECT id, kind, content_type, size, name FROM phone_uploads WHERE id = ?"
+    ).bind(uploadId).first();
+    if (!upload) return json({ error: "bad_upload", message: "That attachment was not found. Please attach it again." }, 400);
+    attachmentJson = JSON.stringify({
+      upload_id: upload.id, kind: upload.kind,
+      content_type: upload.content_type, size: upload.size,
+      name: upload.name || "",
+    });
+    if (!question) question = upload.kind === "video" ? "What happens in this video?" : "What do you see in this picture?";
+  }
   if (question.length < 3 || question.length > 500) {
     return json({ error: "bad_question", message: "Question must be 3–500 characters." }, 400);
   }
   const createdAt = new Date().toISOString();
   const res = await env.DB.prepare(
-    "INSERT INTO phone_requests (query_text, platform, request_type, status, created_at) VALUES (?, 'youtube', 'assistant', 'pending', ?)"
-  ).bind(question, createdAt).run();
-  return json({ ok: true, request: { id: res.meta.last_row_id, query_text: question, platform: "youtube", request_type: "assistant", status: "pending", created_at: createdAt } }, 201);
+    "INSERT INTO phone_requests (query_text, platform, request_type, status, attachment_json, created_at) VALUES (?, 'youtube', 'assistant', 'pending', ?, ?)"
+  ).bind(question, attachmentJson, createdAt).run();
+  return json({ ok: true, request: { id: res.meta.last_row_id, query_text: question, platform: "youtube", request_type: "assistant", status: "pending", attachment_json: attachmentJson, created_at: createdAt } }, 201);
+}
+
+// --- Feedback learning (1 Dec 2026) ------------------------------
+// Shina rates an answer up or down; a down vote can carry
+// a "what was wrong" note. The engine reads these back as
+// corrections + exemplars. One row per rating action; the
+// latest rating per request wins in the console.
+
+async function handleFeedback(env, request) {
+  await ensureTables(env);
+  let body;
+  try { body = await request.json(); } catch { return json({ error: "bad_json" }, 400); }
+  const requestId = Number(body.request_id);
+  const rating = Number(body.rating);
+  const note = String(body.note || "").trim().slice(0, 500);
+  if (!Number.isInteger(requestId) || requestId <= 0) return json({ error: "bad_request" }, 400);
+  if (rating !== 1 && rating !== -1) return json({ error: "bad_rating" }, 400);
+  const row = await env.DB.prepare(
+    "SELECT id FROM phone_requests WHERE id = ? AND request_type = 'assistant'"
+  ).bind(requestId).first();
+  if (!row) return json({ error: "not_found" }, 404);
+  await env.DB.prepare(
+    "INSERT INTO assistant_feedback (request_id, rating, note) VALUES (?, ?, ?)"
+  ).bind(requestId, rating, note || null).run();
+  return json({ ok: true, request_id: requestId, rating });
+}
+
+// --- Uploads (1 Dec 2026) ---------------------------------------
+// Pictures (<=10 MB) and videos (<=50 MB) Shina attaches in
+// the console. Bytes live in R2 under nexora-uploads/ (the
+// UPLOADS binding points at the account's R2 bucket; the
+// prefix is enforced here so the console can only ever
+// reach its own objects). Type is decided by magic bytes,
+// never by name; JPEG APP1 (EXIF) segments and PNG text/
+// EXIF chunks are stripped before storage. The engine
+// fetches bytes via /content with a shared-secret header;
+// vision runs through the AI binding via /api/vision.
+
+const UPLOAD_PREFIX = "nexora-uploads/";
+const IMAGE_MAX = 10 * 1024 * 1024;
+const VIDEO_MAX = 50 * 1024 * 1024;
+
+function sniffUpload(bytes) {
+  if (bytes.length < 12) return null;
+  const b = bytes;
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { kind: "image", mime: "image/jpeg", ext: "jpg" };
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return { kind: "image", mime: "image/png", ext: "png" };
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return { kind: "image", mime: "image/gif", ext: "gif" };
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return { kind: "image", mime: "image/webp", ext: "webp" };
+  if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
+    const brand = String.fromCharCode(b[8], b[9], b[10], b[11]);
+    return brand.startsWith("qt") ? { kind: "video", mime: "video/quicktime", ext: "mov" } : { kind: "video", mime: "video/mp4", ext: "mp4" };
+  }
+  if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return { kind: "video", mime: "video/webm", ext: "webm" };
+  return null;
+}
+
+function stripJpegExif(bytes) {
+  // Drop APP1 (EXIF/XMP) and COM segments; keep everything
+  // else byte-identical. Malformed input returns unchanged.
+  try {
+    const out = [0xff, 0xd8];
+    let i = 2;
+    while (i + 4 <= bytes.length) {
+      if (bytes[i] !== 0xff) return bytes;
+      const marker = bytes[i + 1];
+      if (marker === 0xda) { // SOS: rest is scan data
+        for (; i < bytes.length; i++) out.push(bytes[i]);
+        return new Uint8Array(out);
+      }
+      const len = (bytes[i + 2] << 8) + bytes[i + 3];
+      if (len < 2 || i + 2 + len > bytes.length) return bytes;
+      if (marker !== 0xe1 && marker !== 0xfe) {
+        for (let j = i; j < i + 2 + len; j++) out.push(bytes[j]);
+      }
+      i += 2 + len;
+    }
+    return bytes;
+  } catch { return bytes; }
+}
+
+function stripPngMetadata(bytes) {
+  // Keep critical chunks + tRNS; drop eXIf/tEXt/iTXt/zTXt
+  // and other ancillary text. Malformed input unchanged.
+  try {
+    const keep = new Set(["IHDR", "PLTE", "IDAT", "IEND", "tRNS", "gAMA", "cHRM", "sRGB", "iCCP"]);
+    const out = [...bytes.slice(0, 8)];
+    let i = 8;
+    while (i + 12 <= bytes.length) {
+      const len = (bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3];
+      const type = String.fromCharCode(bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7]);
+      if (len < 0 || i + 12 + len > bytes.length) return bytes;
+      if (keep.has(type)) for (let j = i; j < i + 12 + len; j++) out.push(bytes[j]);
+      i += 12 + len;
+      if (type === "IEND") break;
+    }
+    return new Uint8Array(out);
+  } catch { return bytes; }
+}
+
+async function handleUploadCreate(env, request) {
+  await ensureTables(env);
+  const declared = Number(request.headers.get("content-length") || 0);
+  if (declared > VIDEO_MAX) return json({ error: "too_large", message: "Videos must be 50 MB or smaller." }, 413);
+  const buf = new Uint8Array(await request.arrayBuffer());
+  const sniffed = sniffUpload(buf);
+  if (!sniffed) return json({ error: "bad_type", message: "Only pictures (JPG, PNG, GIF, WebP) and videos (MP4, MOV, WebM) are supported." }, 415);
+  const cap = sniffed.kind === "image" ? IMAGE_MAX : VIDEO_MAX;
+  if (buf.length > cap) return json({ error: "too_large", message: sniffed.kind === "image" ? "Pictures must be 10 MB or smaller." : "Videos must be 50 MB or smaller." }, 413);
+  let bytes = buf;
+  if (sniffed.mime === "image/jpeg") bytes = stripJpegExif(buf);
+  if (sniffed.mime === "image/png") bytes = stripPngMetadata(buf);
+  const id = crypto.randomUUID();
+  const key = `${UPLOAD_PREFIX}${id}.${sniffed.ext}`;
+  const name = String(request.headers.get("x-file-name") || "").slice(0, 120);
+  await env.UPLOADS.put(key, bytes, { httpMetadata: { contentType: sniffed.mime } });
+  await env.DB.prepare(
+    "INSERT INTO phone_uploads (id, kind, content_type, size, name, r2_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+  ).bind(id, sniffed.kind, sniffed.mime, bytes.length, name, key, new Date().toISOString()).run();
+  return json({ ok: true, upload: { id, kind: sniffed.kind, content_type: sniffed.mime, size: bytes.length, name } }, 201);
+}
+
+async function getUploadRow(env, id) {
+  await ensureTables(env);
+  return env.DB.prepare("SELECT id, kind, content_type, size, name, r2_key FROM phone_uploads WHERE id = ?").bind(id).first();
+}
+
+async function serveUpload(env, request, id) {
+  const row = await getUploadRow(env, id);
+  if (!row || !row.r2_key.startsWith(UPLOAD_PREFIX)) return json({ error: "not_found" }, 404);
+  const rangeHeader = request.headers.get("range");
+  let object;
+  let status = 200;
+  const headers = { "content-type": row.content_type, "cache-control": "private, max-age=3600", "accept-ranges": "bytes" };
+  if (rangeHeader) {
+    const m = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+    if (m) {
+      const start = m[1] ? Number(m[1]) : 0;
+      const end = m[2] ? Number(m[2]) : row.size - 1;
+      object = await env.UPLOADS.get(row.r2_key, { range: { offset: start, length: end - start + 1 } });
+      if (object) {
+        status = 206;
+        headers["content-range"] = `bytes ${start}-${end}/${row.size}`;
+        headers["content-length"] = String(end - start + 1);
+      }
+    }
+  }
+  if (!object) object = await env.UPLOADS.get(row.r2_key);
+  if (!object) return json({ error: "not_found" }, 404);
+  return new Response(object.body, { status, headers });
+}
+
+async function handleUploadDelete(env, id) {
+  const row = await getUploadRow(env, id);
+  if (!row) return json({ error: "not_found" }, 404);
+  if (row.r2_key.startsWith(UPLOAD_PREFIX)) await env.UPLOADS.delete(row.r2_key);
+  await env.DB.prepare("DELETE FROM phone_uploads WHERE id = ?").bind(id).run();
+  return json({ ok: true });
+}
+
+function fetchSecretOk(env, request) {
+  const given = request.headers.get("x-nexora-fetch-secret") || "";
+  return timingSafeEqual(given, env.UPLOAD_FETCH_SECRET || "\0");
+}
+
+async function handleVision(env, request) {
+  if (!fetchSecretOk(env, request)) return json({ error: "unauthenticated" }, 401);
+  let body;
+  try { body = await request.json(); } catch { return json({ error: "bad_json" }, 400); }
+  const imageBase64 = String(body.image_base64 || "");
+  const prompt = String(body.prompt || "Describe this image.").slice(0, 1000);
+  if (!imageBase64 || imageBase64.length > 8 * 1024 * 1024) return json({ error: "bad_image" }, 400);
+  const model = "@cf/meta/llama-3.2-11b-vision-instruct";
+  const runVision = () => env.AI.run(model, {
+    messages: [{
+      role: "user",
+      content: [
+        { type: "text", text: prompt },
+        { type: "image_url", image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+      ],
+    }],
+    max_tokens: Math.min(Number(body.max_tokens) || 512, 1024),
+  });
+  try {
+    let result;
+    try {
+      result = await runVision();
+    } catch (err) {
+      // Llama vision needs a one-time license agreement:
+      // send "agree" once, then retry the real prompt.
+      if (String(err && err.message ? err.message : err).toLowerCase().includes("agree")) {
+        await env.AI.run(model, { prompt: "agree" });
+        result = await runVision();
+      } else throw err;
+    }
+    const text = String(result.response || result.description || "").trim();
+    if (!text) return json({ error: "vision_empty" }, 502);
+    return json({ ok: true, text });
+  } catch (err) {
+    return json({ error: "vision_failed", message: String(err && err.message ? err.message : err).slice(0, 200) }, 502);
+  }
 }
 
 async function handleGetRequest(env, id) {
   await ensureTables(env);
   const row = await env.DB.prepare(
-    "SELECT id, query_text, platform, request_type, status, phase, result_summary, sources_json, error_category, created_at, claimed_at, finished_at, attempts, next_attempt_at FROM phone_requests WHERE id = ?"
+    "SELECT r.id, r.query_text, r.platform, r.request_type, r.status, r.phase, r.result_summary, r.sources_json, r.attachment_json, r.error_category, r.created_at, r.claimed_at, r.finished_at, r.attempts, r.next_attempt_at, (SELECT f.rating FROM assistant_feedback f WHERE f.request_id = r.id ORDER BY f.id DESC LIMIT 1) AS feedback_rating FROM phone_requests r WHERE r.id = ?"
   ).bind(id).first();
   if (!row) return json({ error: "not_found" }, 404);
   return json({ request: row });
@@ -288,6 +520,30 @@ async function handleApi(env, request, url) {
   if (path === "/api/assistant" && request.method === "POST") {
     if (!(await verifySession(env, request))) return json({ error: "unauthenticated" }, 401);
     return handleAssistant(env, request);
+  }
+  if (path === "/api/feedback" && request.method === "POST") {
+    if (!(await verifySession(env, request))) return json({ error: "unauthenticated" }, 401);
+    return handleFeedback(env, request);
+  }
+  if (path === "/api/uploads" && request.method === "POST") {
+    if (!(await verifySession(env, request))) return json({ error: "unauthenticated" }, 401);
+    return handleUploadCreate(env, request);
+  }
+  if (path === "/api/vision" && request.method === "POST") {
+    return handleVision(env, request);
+  }
+  if (path.startsWith("/api/uploads/")) {
+    const rest = path.slice("/api/uploads/".length);
+    const [id, sub] = rest.split("/");
+    if (!/^[0-9a-f-]{36}$/i.test(id || "")) return json({ error: "not_found" }, 404);
+    if (sub === "content" && request.method === "GET") {
+      if (!fetchSecretOk(env, request)) return json({ error: "unauthenticated" }, 401);
+      return serveUpload(env, request, id);
+    }
+    if (!(await verifySession(env, request))) return json({ error: "unauthenticated" }, 401);
+    if (request.method === "GET" && !sub) return serveUpload(env, request, id);
+    if (request.method === "DELETE" && !sub) return handleUploadDelete(env, id);
+    return json({ error: "not_found" }, 404);
   }
   if (path.startsWith("/api/requests/") && request.method === "GET") {
     if (!(await verifySession(env, request))) return json({ error: "unauthenticated" }, 401);
