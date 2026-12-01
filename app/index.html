@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a1428">
+<title>NEXORA — Research Console</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <img src="icons/icon-192.png" alt="" class="logo">
+  <div>
+    <div class="brand">NEXORA</div>
+    <div class="tagline">Research before you create</div>
+  </div>
+  <span id="conn-pill" class="pill pill-muted">checking…</span>
+</header>
+
+<main>
+  <!-- API unreachable (e.g. opened on the docs mirror) -->
+  <section id="view-offline" class="card hidden">
+    <h2>Open the live app</h2>
+    <p>This console needs the live NEXORA app address to reach the research database.</p>
+    <p><a class="btn btn-primary" href="https://nexora-app-ans.pages.dev/app/">Open nexora-app-ans.pages.dev/app</a></p>
+  </section>
+
+  <!-- First-run setup -->
+  <section id="view-setup" class="card hidden">
+    <h2>Set up your console</h2>
+    <p>Enter the one-time setup code you were given, then choose your own passcode. You will use the passcode each time you open the console on a new device.</p>
+    <label>Setup code
+      <input id="setup-code" type="text" autocomplete="one-time-code" placeholder="XXXX-XXXX-XXXX">
+    </label>
+    <label>Choose a passcode (at least 6 characters)
+      <input id="setup-pass" type="password" autocomplete="new-password">
+    </label>
+    <label>Repeat passcode
+      <input id="setup-pass2" type="password" autocomplete="new-password">
+    </label>
+    <button id="setup-btn" class="btn btn-primary">Set up and open console</button>
+    <p id="setup-error" class="error hidden"></p>
+  </section>
+
+  <!-- Login -->
+  <section id="view-login" class="card hidden">
+    <h2>Welcome back</h2>
+    <p>Enter your passcode to open the research console.</p>
+    <label>Passcode
+      <input id="login-pass" type="password" autocomplete="current-password">
+    </label>
+    <button id="login-btn" class="btn btn-primary">Open console</button>
+    <p id="login-error" class="error hidden"></p>
+  </section>
+
+  <!-- Dashboard -->
+  <section id="view-dash" class="hidden">
+    <div class="card">
+      <h2>Research engine status</h2>
+      <ul class="posture">
+        <li><span class="dot dot-ok"></span> Database live — production D1 connected</li>
+        <li><span class="dot dot-wait"></span> Google application (C3) — awaiting reply</li>
+        <li><span class="dot dot-wait"></span> Evidence saving — compliance guard active until Google clears</li>
+        <li><span class="dot dot-ok"></span> Research engine — running on the NEXORA host</li>
+      </ul>
+      <div class="counts" id="counts"></div>
+      <button id="refresh-btn" class="btn btn-ghost">Refresh</button>
+    </div>
+
+    <div class="card">
+      <h2>New research request</h2>
+      <label>Topic or keyword
+        <input id="req-topic" type="text" placeholder="e.g. dragon fantasy animation" maxlength="200">
+      </label>
+      <label>Platform
+        <select id="req-platform">
+          <option value="youtube">YouTube</option>
+          <option value="facebook">Facebook</option>
+          <option value="tiktok">TikTok</option>
+        </select>
+      </label>
+      <button id="req-btn" class="btn btn-primary">Queue research request</button>
+      <p class="note">Requests queue here. The research engine picks them up when pickup is switched on — that wiring is one small step, awaiting your word. Evidence saving stays guarded until Google's clearance arrives.</p>
+      <p id="req-error" class="error hidden"></p>
+      <h3>My requests</h3>
+      <div id="requests-list"><p class="note">No requests yet.</p></div>
+    </div>
+
+    <div class="card">
+      <h2>Recent research</h2>
+      <h3>Queries</h3>
+      <div id="queries-list"><p class="note">No queries yet.</p></div>
+      <h3>Runs</h3>
+      <div id="runs-list"><p class="note">No runs yet.</p></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <a href="../">NEXORA home</a> · <a href="../product.html">Product</a> · <a href="../privacy-policy.html">Privacy</a>
+  <div class="foot-note">Owner-operated. Single-owner testing.</div>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
