@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0a1428">
-<title>NEXORA — Research Console</title>
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7f7f5">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#171717">
+<title>NEXORA — Research Assistant</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -12,24 +13,39 @@
 </head>
 <body>
 <header class="topbar">
-  <img src="icons/icon-192.png" alt="" class="logo">
-  <div>
-    <div class="brand">NEXORA</div>
-    <div class="tagline">Research before you create</div>
+  <div class="brand-lockup">
+    <div class="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 48 48" fill="none"><path d="M13 36V12l22 24V12" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 31h7l3-6 4 9 3-5h13" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" opacity=".72"/></svg>
+    </div>
+    <div class="brand-text">
+      <div class="brand">NEXORA</div>
+      <div class="tagline">Research before you create</div>
+    </div>
   </div>
-  <span id="conn-pill" class="pill pill-muted">checking…</span>
+  <div class="header-actions">
+    <span id="conn-pill" class="pill pill-muted"><span class="pill-dot"></span>checking…</span>
+    <button id="refresh-btn" class="icon-btn btn-refresh" type="button" title="Refresh" aria-label="Refresh">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+  </div>
 </header>
 
 <main>
   <!-- API unreachable (e.g. opened on the docs mirror) -->
-  <section id="view-offline" class="card hidden">
+  <section id="view-offline" class="card auth-card hidden">
+    <div class="auth-mark" aria-hidden="true">
+      <svg viewBox="0 0 48 48" fill="none"><path d="M13 36V12l22 24V12" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 31h7l3-6 4 9 3-5h13" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" opacity=".72"/></svg>
+    </div>
     <h2>Open the live app</h2>
     <p>This console needs the live NEXORA app address to reach the research database.</p>
     <p><a class="btn btn-primary" href="https://nexora-app-ans.pages.dev/app/">Open nexora-app-ans.pages.dev/app</a></p>
   </section>
 
   <!-- First-run setup -->
-  <section id="view-setup" class="card hidden">
+  <section id="view-setup" class="card auth-card hidden">
+    <div class="auth-mark" aria-hidden="true">
+      <svg viewBox="0 0 48 48" fill="none"><path d="M13 36V12l22 24V12" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 31h7l3-6 4 9 3-5h13" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" opacity=".72"/></svg>
+    </div>
     <h2>Set up your console</h2>
     <p>Enter the one-time setup code you were given, then choose your own passcode. You will use the passcode each time you open the console on a new device.</p>
     <label>Setup code
@@ -46,9 +62,12 @@
   </section>
 
   <!-- Login -->
-  <section id="view-login" class="card hidden">
+  <section id="view-login" class="card auth-card hidden">
+    <div class="auth-mark" aria-hidden="true">
+      <svg viewBox="0 0 48 48" fill="none"><path d="M13 36V12l22 24V12" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 31h7l3-6 4 9 3-5h13" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" opacity=".72"/></svg>
+    </div>
     <h2>Welcome back</h2>
-    <p>Enter your passcode to open the research console.</p>
+    <p>Enter your passcode to open your research assistant.</p>
     <label>Passcode
       <input id="login-pass" type="password" autocomplete="current-password">
     </label>
@@ -56,64 +75,148 @@
     <p id="login-error" class="error hidden"></p>
   </section>
 
-  <!-- Dashboard -->
+  <!-- Signed-in app -->
   <section id="view-dash" class="hidden">
-    <div class="card">
-      <h2>Research engine status</h2>
-      <ul class="posture">
-        <li><span class="dot dot-ok"></span> Database live — production D1 connected</li>
-        <li><span class="dot dot-wait"></span> Google application (C3) — awaiting reply</li>
-        <li><span class="dot dot-wait"></span> Evidence saving — compliance guard active until Google clears</li>
-        <li><span class="dot dot-ok"></span> Research engine — running on the NEXORA host</li>
-      </ul>
-      <div class="counts" id="counts"></div>
-      <button id="refresh-btn" class="btn btn-ghost">Refresh</button>
+    <div class="app-shell">
+      <section id="panel-assistant" class="view-panel assistant-view is-empty" role="tabpanel" aria-labelledby="tab-assistant">
+        <div id="assistant-thread" class="thread" aria-live="polite" aria-label="Conversation with NEXORA">
+          <div class="thread-loading" aria-hidden="true"><span></span><span></span><span></span></div>
+        </div>
+
+        <div class="composer-dock">
+          <div class="suggestions" id="suggestion-chips" aria-label="Suggested questions">
+            <button type="button" class="suggestion-chip" data-question="Which dragon video has the most views?">Which dragon video has the most views?</button>
+            <button type="button" class="suggestion-chip" data-question="What is trending in history videos?">What is trending in history videos?</button>
+            <button type="button" class="suggestion-chip" data-question="What makes a dragon thumbnail get clicks?">What makes a dragon thumbnail get clicks?</button>
+          </div>
+          <p id="ask-error" class="error composer-error hidden"></p>
+          <div class="composer-shell">
+            <label class="visually-hidden" for="ask-q">Your question</label>
+            <textarea id="ask-q" rows="1" maxlength="500" placeholder="Ask NEXORA anything…" aria-label="Your question"></textarea>
+            <span class="char-count" id="ask-count">0 / 500</span>
+            <button id="ask-btn" class="send-btn" type="button" aria-label="Send question" title="Send">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+          <p class="composer-hint">NEXORA collects fresh sources, then answers from them with citations.</p>
+        </div>
+      </section>
+
+      <section id="panel-research" class="view-panel scroll-view hidden" role="tabpanel" aria-labelledby="tab-research">
+        <div class="page-intro">
+          <p class="eyebrow">Research</p>
+          <h2>Queue a topic</h2>
+          <p>NEXORA picks it up automatically every few minutes and reports back here.</p>
+        </div>
+
+        <div class="card research-form">
+          <label class="field-label" for="req-topic">Topic or keyword</label>
+          <div class="field-wrap">
+            <input id="req-topic" type="text" placeholder="e.g. dragon fantasy animation" maxlength="200">
+            <span class="char-count" id="req-count">0 / 200</span>
+          </div>
+          <span class="field-label">Platform</span>
+          <div class="platform-chips" id="platform-chips">
+            <button type="button" class="pchip pchip-active" data-platform="youtube"><span class="pdot pdot-youtube"></span>YouTube</button>
+            <button type="button" class="pchip" data-platform="facebook"><span class="pdot pdot-facebook"></span>Facebook</button>
+            <button type="button" class="pchip" data-platform="tiktok"><span class="pdot pdot-tiktok"></span>TikTok</button>
+          </div>
+          <select id="req-platform" class="visually-hidden" aria-hidden="true" tabindex="-1">
+            <option value="youtube">YouTube</option>
+            <option value="facebook">Facebook</option>
+            <option value="tiktok">TikTok</option>
+          </select>
+          <button id="req-btn" class="btn btn-primary">Queue research request</button>
+          <p class="note">NEXORA researches the public web independently — web evidence saves now. YouTube evidence stays compliance-guarded.</p>
+          <p id="req-error" class="error hidden"></p>
+        </div>
+
+        <h3 class="section-label">My research requests</h3>
+        <div id="requests-list">
+          <div class="skeleton-row"></div><div class="skeleton-row"></div>
+        </div>
+      </section>
+
+      <section id="panel-overview" class="view-panel scroll-view hidden" role="tabpanel" aria-labelledby="tab-overview">
+        <div class="page-intro">
+          <p class="eyebrow">Overview</p>
+          <h2>Evidence first. Creation second.</h2>
+          <p>A quiet view of the research engine, its guardrails, and recent activity.</p>
+        </div>
+
+        <div class="card overview-card">
+          <ul class="posture">
+            <li>
+              <span class="posture-text"><strong>Database</strong><span>Production D1 connected</span></span>
+              <span class="status-pill status-live"><span class="status-dot"></span>Live</span>
+            </li>
+            <li>
+              <span class="posture-text"><strong>Web research</strong><span>Public web sources, cited — independent of platform approvals</span></span>
+              <span class="status-pill status-live"><span class="status-dot"></span>Independent</span>
+            </li>
+            <li>
+              <span class="posture-text"><strong>YouTube evidence</strong><span>Compliance guard active for YouTube API data</span></span>
+              <span class="status-pill status-guard"><span class="status-dot"></span>Guarded</span>
+            </li>
+            <li>
+              <span class="posture-text"><strong>Queue pickup</strong><span id="pickup-detail">Checking…</span></span>
+              <span class="status-pill status-wait" id="pickup-pill"><span class="status-dot"></span>Checking</span>
+            </li>
+            <li>
+              <span class="posture-text"><strong>Research engine</strong><span>Running on the NEXORA host · picks up requests automatically</span></span>
+              <span class="status-pill status-live"><span class="status-dot"></span>Running</span>
+            </li>
+          </ul>
+          <div class="counts" id="counts">
+            <div class="count skeleton"><b>&nbsp;</b><span>Loading</span></div>
+            <div class="count skeleton"><b>&nbsp;</b><span>Loading</span></div>
+            <div class="count skeleton"><b>&nbsp;</b><span>Loading</span></div>
+            <div class="count skeleton"><b>&nbsp;</b><span>Loading</span></div>
+            <div class="count skeleton"><b>&nbsp;</b><span>Loading</span></div>
+            <div class="count skeleton"><b>&nbsp;</b><span>Loading</span></div>
+          </div>
+        </div>
+
+        <div class="card history">
+          <div class="card-head">
+            <div>
+              <p class="eyebrow">Activity</p>
+              <h2>Recent research</h2>
+            </div>
+          </div>
+          <h3 class="section-label">Queries</h3>
+          <div id="queries-list">
+            <div class="skeleton-row"></div><div class="skeleton-row"></div>
+          </div>
+          <h3 class="section-label">Runs</h3>
+          <div id="runs-list">
+            <div class="skeleton-row"></div><div class="skeleton-row"></div>
+          </div>
+        </div>
+
+        <footer class="app-footer">
+          <a href="../">NEXORA home</a> · <a href="../product.html">Product</a> · <a href="../privacy-policy.html">Privacy</a>
+          <div class="foot-note">Owner-operated. Single-owner testing.</div>
+        </footer>
+      </section>
     </div>
 
-    <div class="card">
-      <h2>AI Assistant</h2>
-      <p class="note">Ask a question. NEXORA collects fresh YouTube sources, then answers from them — every answer lists its sources.</p>
-      <label>Your question
-        <textarea id="ask-q" rows="3" maxlength="500" placeholder="e.g. Which dragon fantasy videos are getting attention right now?"></textarea>
-      </label>
-      <button id="ask-btn" class="btn btn-primary">Ask NEXORA</button>
-      <p id="ask-error" class="error hidden"></p>
-      <div id="assistant-thread"><p class="note">No questions yet. Your answers will appear here.</p></div>
-    </div>
-
-    <div class="card">
-      <h2>New research request</h2>
-      <label>Topic or keyword
-        <input id="req-topic" type="text" placeholder="e.g. dragon fantasy animation" maxlength="200">
-      </label>
-      <label>Platform
-        <select id="req-platform">
-          <option value="youtube">YouTube</option>
-          <option value="facebook">Facebook</option>
-          <option value="tiktok">TikTok</option>
-        </select>
-      </label>
-      <button id="req-btn" class="btn btn-primary">Queue research request</button>
-      <p class="note">Requests queue here and the research engine picks them up automatically every few minutes. Evidence saving stays guarded until Google's clearance arrives.</p>
-      <p id="req-error" class="error hidden"></p>
-      <h3>My requests</h3>
-      <div id="requests-list"><p class="note">No requests yet.</p></div>
-    </div>
-
-    <div class="card">
-      <h2>Recent research</h2>
-      <h3>Queries</h3>
-      <div id="queries-list"><p class="note">No queries yet.</p></div>
-      <h3>Runs</h3>
-      <div id="runs-list"><p class="note">No runs yet.</p></div>
-    </div>
+    <nav class="bottom-nav" aria-label="Primary">
+      <button class="nav-tab tab-active" id="tab-assistant" type="button" role="tab" aria-selected="true" aria-controls="panel-assistant">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.4 0-2.8-.3-4-1L3 20l1-5.5a8.5 8.5 0 1 1 17-3Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        <span>Assistant</span>
+      </button>
+      <button class="nav-tab" id="tab-research" type="button" role="tab" aria-selected="false" aria-controls="panel-research">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" stroke="currentColor" stroke-width="1.8"/><path d="M15.5 15.5 21 21" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <span>Research</span>
+      </button>
+      <button class="nav-tab" id="tab-overview" type="button" role="tab" aria-selected="false" aria-controls="panel-overview">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <span>Overview</span>
+      </button>
+    </nav>
   </section>
 </main>
-
-<footer>
-  <a href="../">NEXORA home</a> · <a href="../product.html">Product</a> · <a href="../privacy-policy.html">Privacy</a>
-  <div class="foot-note">Owner-operated. Single-owner testing.</div>
-</footer>
 
 <script src="app.js"></script>
 </body>

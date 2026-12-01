@@ -97,6 +97,11 @@ async function ensureTables(env) {
   if (!cols.includes("finished_at")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN finished_at TEXT"));
   if (!cols.includes("sources_json")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN sources_json TEXT"));
   if (!cols.includes("phase")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN phase TEXT"));
+  // Transient-retry columns (1 Dec 2026 queue reliability):
+  // attempts counts retries used; next_attempt_at is the
+  // backoff gate the poller's claim query respects.
+  if (!cols.includes("attempts")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"));
+  if (!cols.includes("next_attempt_at")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN next_attempt_at TEXT"));
   if (add.length) await env.DB.batch(add);
 }
 
@@ -176,15 +181,37 @@ async function handleStatus(env) {
     "SELECT id, query, research_type, platform, status, sources_attempted, sources_succeeded, retrieved_count, error_category, created_at FROM research_queries ORDER BY id DESC LIMIT 10"
   ).all()).results;
   const requests = (await env.DB.prepare(
-    "SELECT id, query_text, platform, request_type, status, phase, result_summary, sources_json, error_category, created_at, claimed_at, finished_at FROM phone_requests ORDER BY id DESC LIMIT 20"
+    "SELECT id, query_text, platform, request_type, status, phase, result_summary, sources_json, error_category, created_at, claimed_at, finished_at, attempts, next_attempt_at FROM phone_requests ORDER BY id DESC LIMIT 20"
   ).all()).results;
+  // Pickup health (1 Dec 2026): the VM poller upserts a
+  // heartbeat into phone_settings on every successful run.
+  // Healthy = a successful run within the last 15 minutes.
+  let pickup = { last_run_at: null, healthy: false, pending: 0 };
+  try {
+    const hb = await getSetting(env, "poller_heartbeat");
+    const pendingRow = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM phone_requests WHERE status = 'pending'"
+    ).first();
+    let lastRunAt = null;
+    if (hb) {
+      try { lastRunAt = JSON.parse(hb).at || null; } catch { lastRunAt = null; }
+    }
+    const ageMs = lastRunAt ? Date.now() - Date.parse(lastRunAt) : null;
+    pickup = {
+      last_run_at: lastRunAt,
+      healthy: ageMs !== null && ageMs <= 15 * 60 * 1000,
+      pending: pendingRow ? pendingRow.n : 0,
+    };
+  } catch { /* heartbeat table/row may not exist yet */ }
   return json({
     counts: { platforms, sources, runs, queries, evidence, ai_runs: aiRuns },
     recent_runs: recentRuns,
     recent_queries: recentQueries,
     requests,
+    pickup,
     posture: {
-      google_c3: "awaiting_reply",
+      web_research: "independent",
+      youtube_evidence: "compliance_guarded",
       evidence_guard: "active",
       engine: "vm_hosted",
       request_pickup: "vm_poller",
@@ -239,7 +266,7 @@ async function handleAssistant(env, request) {
 async function handleGetRequest(env, id) {
   await ensureTables(env);
   const row = await env.DB.prepare(
-    "SELECT id, query_text, platform, request_type, status, phase, result_summary, sources_json, error_category, created_at, claimed_at, finished_at FROM phone_requests WHERE id = ?"
+    "SELECT id, query_text, platform, request_type, status, phase, result_summary, sources_json, error_category, created_at, claimed_at, finished_at, attempts, next_attempt_at FROM phone_requests WHERE id = ?"
   ).bind(id).first();
   if (!row) return json({ error: "not_found" }, 404);
   return json({ request: row });
