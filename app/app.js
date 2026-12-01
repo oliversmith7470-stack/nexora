@@ -228,6 +228,7 @@ function renderSources(r, sources) {
     const meta = [
       isWeb ? "Web" : "",
       s.channel || s.domain || "",
+      isWeb && Array.isArray(s.engines) && s.engines.length ? "via " + s.engines.join(", ") : "",
       s.published_at ? fmtDate(s.published_at) : "",
       !isWeb && typeof s.views === "number" ? s.views.toLocaleString() + " views" : "",
     ].filter(Boolean).join(" · ");
