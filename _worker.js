@@ -97,6 +97,13 @@ async function ensureTables(env) {
   if (!cols.includes("finished_at")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN finished_at TEXT"));
   if (!cols.includes("sources_json")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN sources_json TEXT"));
   if (!cols.includes("phase")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN phase TEXT"));
+  // Progress stages (2 Dec 2026 overnight sprint): the
+  // engine writes honest stage boundaries while a turn
+  // runs (queued/understanding_question/searching_sources/
+  // reading_evidence/checking_claims/writing_answer), the
+  // console renders them instead of a frozen spinner.
+  if (!cols.includes("progress_stage")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN progress_stage TEXT"));
+  if (!cols.includes("progress_updated_at")) add.push(env.DB.prepare("ALTER TABLE phone_requests ADD COLUMN progress_updated_at TEXT"));
   // Transient-retry columns (1 Dec 2026 queue reliability):
   // attempts counts retries used; next_attempt_at is the
   // backoff gate the poller's claim query respects.
@@ -198,7 +205,7 @@ async function handleStatus(env) {
     "SELECT id, query, research_type, platform, status, sources_attempted, sources_succeeded, retrieved_count, error_category, created_at FROM research_queries ORDER BY id DESC LIMIT 10"
   ).all()).results;
   const requests = (await env.DB.prepare(
-    "SELECT r.id, r.query_text, r.platform, r.request_type, r.status, r.phase, r.result_summary, r.sources_json, r.attachment_json, r.error_category, r.created_at, r.claimed_at, r.finished_at, r.attempts, r.next_attempt_at, (SELECT f.rating FROM assistant_feedback f WHERE f.request_id = r.id ORDER BY f.id DESC LIMIT 1) AS feedback_rating FROM phone_requests r ORDER BY r.id DESC LIMIT 20"
+    "SELECT r.id, r.query_text, r.platform, r.request_type, r.status, r.phase, r.progress_stage, r.progress_updated_at, r.result_summary, r.sources_json, r.attachment_json, r.error_category, r.created_at, r.claimed_at, r.finished_at, r.attempts, r.next_attempt_at, (SELECT f.rating FROM assistant_feedback f WHERE f.request_id = r.id ORDER BY f.id DESC LIMIT 1) AS feedback_rating FROM phone_requests r ORDER BY r.id DESC LIMIT 20"
   ).all()).results;
   // Pickup health (1 Dec 2026): the VM poller upserts a
   // heartbeat into phone_settings on every successful run.
@@ -282,7 +289,7 @@ async function handleAssistant(env, request) {
       content_type: upload.content_type, size: upload.size,
       name: upload.name || "",
     });
-    if (!question) question = upload.kind === "video" ? "What happens in this video?" : "What do you see in this picture?";
+    if (!question) question = upload.kind === "video" ? "What happens in this video?" : upload.kind === "audio" ? "What does this voice note say?" : "What do you see in this picture?";
   }
   if (question.length < 3 || question.length > 500) {
     return json({ error: "bad_question", message: "Question must be 3–500 characters." }, 400);
@@ -292,6 +299,36 @@ async function handleAssistant(env, request) {
     "INSERT INTO phone_requests (query_text, platform, request_type, status, attachment_json, created_at) VALUES (?, 'youtube', 'assistant', 'pending', ?, ?)"
   ).bind(question, attachmentJson, createdAt).run();
   return json({ ok: true, request: { id: res.meta.last_row_id, query_text: question, platform: "youtube", request_type: "assistant", status: "pending", attachment_json: attachmentJson, created_at: createdAt } }, 201);
+}
+
+// Voice notes (2 Dec 2026): the console uploads mic audio
+// via /api/uploads (kind=audio), then asks for a transcript.
+// The job is a phone_requests row with request_type=
+// 'transcribe'; the host engine transcribes with Groq
+// Whisper and writes the transcript to result_summary.
+// The console polls /api/requests/:id and drops the text
+// into the composer for review — never auto-sent.
+async function handleTranscribe(env, request) {
+  await ensureTables(env);
+  let body;
+  try { body = await request.json(); } catch { return json({ error: "bad_json" }, 400); }
+  const uploadId = String(body.upload_id || "").trim();
+  if (!uploadId) return json({ error: "bad_upload", message: "No voice note was attached." }, 400);
+  const upload = await env.DB.prepare(
+    "SELECT id, kind, content_type, size, name FROM phone_uploads WHERE id = ?"
+  ).bind(uploadId).first();
+  if (!upload) return json({ error: "bad_upload", message: "That voice note was not found. Please record it again." }, 400);
+  if (upload.kind !== "audio") return json({ error: "bad_upload", message: "Only voice notes can be transcribed." }, 400);
+  const attachmentJson = JSON.stringify({
+    upload_id: upload.id, kind: upload.kind,
+    content_type: upload.content_type, size: upload.size,
+    name: upload.name || "",
+  });
+  const createdAt = new Date().toISOString();
+  const res = await env.DB.prepare(
+    "INSERT INTO phone_requests (query_text, platform, request_type, status, attachment_json, created_at) VALUES (?, 'youtube', 'transcribe', 'pending', ?, ?)"
+  ).bind("Voice note transcription", attachmentJson, createdAt).run();
+  return json({ ok: true, request: { id: res.meta.last_row_id, request_type: "transcribe", status: "pending", attachment_json: attachmentJson, created_at: createdAt } }, 201);
 }
 
 // --- Feedback learning (1 Dec 2026) ------------------------------
@@ -333,19 +370,39 @@ async function handleFeedback(env, request) {
 const UPLOAD_PREFIX = "nexora-uploads/";
 const IMAGE_MAX = 10 * 1024 * 1024;
 const VIDEO_MAX = 50 * 1024 * 1024;
+// Voice notes (2 Dec 2026): mic recordings from the
+// console. 8 MB is far beyond a 2-minute Opus note; the
+// cap keeps transcription uploads small and fast.
+const AUDIO_MAX = 8 * 1024 * 1024;
 
-function sniffUpload(bytes) {
+function sniffUpload(bytes, kindHint) {
   if (bytes.length < 12) return null;
   const b = bytes;
   if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { kind: "image", mime: "image/jpeg", ext: "jpg" };
   if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return { kind: "image", mime: "image/png", ext: "png" };
   if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return { kind: "image", mime: "image/gif", ext: "gif" };
   if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return { kind: "image", mime: "image/webp", ext: "webp" };
+  // WAV: RIFF....WAVE
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x41 && b[10] === 0x56 && b[11] === 0x45) return { kind: "audio", mime: "audio/wav", ext: "wav" };
+  // Ogg (Opus/Vorbis voice notes)
+  if (b[0] === 0x4f && b[1] === 0x67 && b[2] === 0x67 && b[3] === 0x53) return { kind: "audio", mime: "audio/ogg", ext: "ogg" };
+  // MP3: ID3 tag or MPEG frame sync
+  if ((b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0 && (b[1] & 0x06) !== 0)) return { kind: "audio", mime: "audio/mpeg", ext: "mp3" };
   if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
     const brand = String.fromCharCode(b[8], b[9], b[10], b[11]);
+    // M4A/M4B brands are audio-only; a client kind hint of
+    // "audio" (mic recordings) also maps MP4-family bytes
+    // to audio. Magic bytes still gate the container —
+    // the hint only disambiguates audio vs video.
+    if (brand.startsWith("M4A") || brand.startsWith("M4B") || kindHint === "audio") return { kind: "audio", mime: "audio/mp4", ext: "m4a" };
     return brand.startsWith("qt") ? { kind: "video", mime: "video/quicktime", ext: "mov" } : { kind: "video", mime: "video/mp4", ext: "mp4" };
   }
-  if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return { kind: "video", mime: "video/webm", ext: "webm" };
+  if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) {
+    // EBML: WebM video or WebM/Opus audio — same magic.
+    return kindHint === "audio"
+      ? { kind: "audio", mime: "audio/webm", ext: "webm" }
+      : { kind: "video", mime: "video/webm", ext: "webm" };
+  }
   return null;
 }
 
@@ -397,10 +454,11 @@ async function handleUploadCreate(env, request) {
   const declared = Number(request.headers.get("content-length") || 0);
   if (declared > VIDEO_MAX) return json({ error: "too_large", message: "Videos must be 50 MB or smaller." }, 413);
   const buf = new Uint8Array(await request.arrayBuffer());
-  const sniffed = sniffUpload(buf);
-  if (!sniffed) return json({ error: "bad_type", message: "Only pictures (JPG, PNG, GIF, WebP) and videos (MP4, MOV, WebM) are supported." }, 415);
-  const cap = sniffed.kind === "image" ? IMAGE_MAX : VIDEO_MAX;
-  if (buf.length > cap) return json({ error: "too_large", message: sniffed.kind === "image" ? "Pictures must be 10 MB or smaller." : "Videos must be 50 MB or smaller." }, 413);
+  const kindHint = String(request.headers.get("x-upload-kind") || "").toLowerCase();
+  const sniffed = sniffUpload(buf, kindHint === "audio" ? "audio" : "");
+  if (!sniffed) return json({ error: "bad_type", message: "Only pictures (JPG, PNG, GIF, WebP), videos (MP4, MOV, WebM) and voice notes are supported." }, 415);
+  const cap = sniffed.kind === "image" ? IMAGE_MAX : sniffed.kind === "audio" ? AUDIO_MAX : VIDEO_MAX;
+  if (buf.length > cap) return json({ error: "too_large", message: sniffed.kind === "image" ? "Pictures must be 10 MB or smaller." : sniffed.kind === "audio" ? "Voice notes must be 8 MB or smaller." : "Videos must be 50 MB or smaller." }, 413);
   let bytes = buf;
   if (sniffed.mime === "image/jpeg") bytes = stripJpegExif(buf);
   if (sniffed.mime === "image/png") bytes = stripPngMetadata(buf);
@@ -498,7 +556,7 @@ async function handleVision(env, request) {
 async function handleGetRequest(env, id) {
   await ensureTables(env);
   const row = await env.DB.prepare(
-    "SELECT r.id, r.query_text, r.platform, r.request_type, r.status, r.phase, r.result_summary, r.sources_json, r.attachment_json, r.error_category, r.created_at, r.claimed_at, r.finished_at, r.attempts, r.next_attempt_at, (SELECT f.rating FROM assistant_feedback f WHERE f.request_id = r.id ORDER BY f.id DESC LIMIT 1) AS feedback_rating FROM phone_requests r WHERE r.id = ?"
+    "SELECT r.id, r.query_text, r.platform, r.request_type, r.status, r.phase, r.progress_stage, r.progress_updated_at, r.result_summary, r.sources_json, r.attachment_json, r.error_category, r.created_at, r.claimed_at, r.finished_at, r.attempts, r.next_attempt_at, (SELECT f.rating FROM assistant_feedback f WHERE f.request_id = r.id ORDER BY f.id DESC LIMIT 1) AS feedback_rating FROM phone_requests r WHERE r.id = ?"
   ).bind(id).first();
   if (!row) return json({ error: "not_found" }, 404);
   return json({ request: row });
@@ -520,6 +578,10 @@ async function handleApi(env, request, url) {
   if (path === "/api/assistant" && request.method === "POST") {
     if (!(await verifySession(env, request))) return json({ error: "unauthenticated" }, 401);
     return handleAssistant(env, request);
+  }
+  if (path === "/api/transcribe" && request.method === "POST") {
+    if (!(await verifySession(env, request))) return json({ error: "unauthenticated" }, 401);
+    return handleTranscribe(env, request);
   }
   if (path === "/api/feedback" && request.method === "POST") {
     if (!(await verifySession(env, request))) return json({ error: "unauthenticated" }, 401);
