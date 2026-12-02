@@ -390,6 +390,16 @@ function sniffUpload(bytes, kindHint) {
   if ((b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0 && (b[1] & 0x06) !== 0)) return { kind: "audio", mime: "audio/mpeg", ext: "mp3" };
   if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
     const brand = String.fromCharCode(b[8], b[9], b[10], b[11]);
+    // HEIC/HEIF and AVIF stills share the ftyp box but are
+    // not videos; the vision path cannot read them, so
+    // reject with guidance instead of mis-storing as MP4.
+    if (["heic", "heix", "hevc", "hevx", "mif1", "mif2", "msf1", "heim", "heis"].includes(brand)) {
+      return { unsupported: "HEIC photos are not supported yet. Please set your camera to JPEG (Most Compatible), or pick a JPG or PNG picture." };
+    }
+    if (brand === "avif" || brand === "avis") {
+      return { unsupported: "AVIF pictures are not supported yet. Please pick a JPG or PNG picture." };
+    }
+    if (brand.startsWith("3gp")) return { kind: "video", mime: "video/3gpp", ext: "3gp" };
     // M4A/M4B brands are audio-only; a client kind hint of
     // "audio" (mic recordings) also maps MP4-family bytes
     // to audio. Magic bytes still gate the container —
@@ -457,6 +467,7 @@ async function handleUploadCreate(env, request) {
   const kindHint = String(request.headers.get("x-upload-kind") || "").toLowerCase();
   const sniffed = sniffUpload(buf, kindHint === "audio" ? "audio" : "");
   if (!sniffed) return json({ error: "bad_type", message: "Only pictures (JPG, PNG, GIF, WebP), videos (MP4, MOV, WebM) and voice notes are supported." }, 415);
+  if (sniffed.unsupported) return json({ error: "bad_type", message: sniffed.unsupported }, 415);
   const cap = sniffed.kind === "image" ? IMAGE_MAX : sniffed.kind === "audio" ? AUDIO_MAX : VIDEO_MAX;
   if (buf.length > cap) return json({ error: "too_large", message: sniffed.kind === "image" ? "Pictures must be 10 MB or smaller." : sniffed.kind === "audio" ? "Voice notes must be 8 MB or smaller." : "Videos must be 50 MB or smaller." }, 413);
   let bytes = buf;

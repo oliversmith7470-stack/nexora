@@ -1,5 +1,5 @@
 // NEXORA console service worker: cache the app shell only. API calls always hit the network.
-const CACHE = "nexora-console-v3";
+const CACHE = "nexora-console-v4";
 const SHELL = ["./", "index.html", "style.css", "app.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", (event) => {

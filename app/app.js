@@ -583,11 +583,35 @@ function renderAttachmentPreview() {
 }
 
 $("attach-btn").addEventListener("click", () => $("attach-input").click());
+// Some Android content providers hand the WebView a File
+// with an empty type; fall back to the file-name extension
+// so a valid picture is not rejected (the server still
+// decides the real type from the bytes).
+function attachmentKind(file) {
+  const type = String(file.type || "").toLowerCase();
+  if (type.startsWith("video/")) return "video";
+  if (type.startsWith("image/")) return "image";
+  const ext = (String(file.name || "").split(".").pop() || "").toLowerCase();
+  if (["jpg", "jpeg", "png", "gif", "webp"].includes(ext)) return "image";
+  if (["mp4", "mov", "webm", "m4v", "3gp", "3gpp"].includes(ext)) return "video";
+  return null;
+}
+function unsupportedModernImage(file) {
+  const type = String(file.type || "").toLowerCase();
+  const name = String(file.name || "").toLowerCase();
+  return type === "image/heic" || type === "image/heif" || type === "image/avif"
+    || /\.(heic|heif|avif)$/.test(name);
+}
 $("attach-input").addEventListener("change", () => {
   const file = $("attach-input").files && $("attach-input").files[0];
   if (!file) return;
   hideError("ask-error");
-  const kind = file.type.startsWith("video/") ? "video" : file.type.startsWith("image/") ? "image" : null;
+  if (unsupportedModernImage(file)) {
+    showError("ask-error", "HEIC/AVIF photos are not supported yet. Please set your camera to JPEG (Most Compatible), or pick a JPG or PNG picture.");
+    $("attach-input").value = "";
+    return;
+  }
+  const kind = attachmentKind(file);
   if (!kind) { showError("ask-error", "Only pictures and videos can be attached."); $("attach-input").value = ""; return; }
   const cap = kind === "image" ? 10 * 1024 * 1024 : 50 * 1024 * 1024;
   if (file.size > cap) {
@@ -602,6 +626,10 @@ $("attach-input").addEventListener("change", () => {
     xhr: null, uploadId: null, retryTimer: null, settle: null,
   };
   renderAttachmentPreview();
+  // Start uploading immediately so the attach tap gives
+  // visible progress at once; Send awaits the same upload
+  // (ensureUploaded is idempotent) and never re-uploads.
+  ensureUploaded().catch(() => {});
 });
 
 function cancelUpload() {
